@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Samosa Brawl</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none}
+html,body{height:100%;overflow:hidden;background:#fff;font-family:"Trebuchet MS",system-ui,sans-serif}
+#game{display:grid;height:100dvh;grid-template-rows:1fr 1.3fr 1fr;touch-action:none}
+.pad{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;min-height:0;color:#fff;border:0;font:inherit;cursor:pointer;touch-action:none}
+.pad:active{filter:brightness(1.2)}
+#p1{background:#2155d9;grid-row:3}
+#p2{background:#d92d4a;grid-row:1;transform:rotate(180deg)}
+.pad b{font-size:clamp(28px,8vw,48px)}
+.bar{width:70%;height:14px;background:#0005;border-radius:7px;overflow:hidden}
+.bar i{display:block;height:100%;width:100%;background:#fff}
+canvas{grid-row:2;width:100%;height:100%;min-height:0;display:block;background:#f3f6ff}
+.masala i{background:#ffd83d}
+.skills{display:flex;flex-wrap:wrap;justify-content:center;gap:10px}
+.skills button{font:bold 17px "Trebuchet MS",sans-serif;min-width:112px;padding:14px 10px;border-radius:14px;border:3px solid #111;background:#fff;color:#111;touch-action:none}
+.skills .kick{background:#ffd83d}
+.skills button:disabled{opacity:.4}
+#card ol{text-align:left;font-size:13px;line-height:1.4;padding-left:20px;margin:0 0 12px}
+#msg{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none}
+#card{pointer-events:auto;width:min(92vw,340px);max-height:96dvh;overflow:auto;touch-action:pan-y;background:#fff;border:4px solid #111;border-radius:22px;padding:14px;text-align:center;color:#111}
+#card h1{font-size:24px}
+#start{font:bold 20px "Trebuchet MS",sans-serif;padding:12px 24px;border-radius:40px;border:3px solid #111;background:#ffd83d;color:#111;cursor:pointer}
+@media (orientation:landscape){
+ #game{grid-template-rows:100%;grid-template-columns:1fr 2.2fr 1fr}
+ #p1{grid-row:1;grid-column:1}
+ #p2{grid-row:1;grid-column:3;transform:none}
+ canvas{grid-row:1;grid-column:2}
+}
+</style>
+</head>
+<body>
+<div id="game">
+ <div class="pad" id="p2"><b>Ritik</b><span>Tap here to charge</span>
+  <div class="bar"><i class="pow"></i></div><div class="bar masala"><i class="mas"></i></div>
+  <div class="skills"><button class="block">Block</button><button class="kick" disabled>Chili kick</button></div>
+  <span class="wins"></span><small>Keys: L, K, J</small></div>
+ <canvas></canvas>
+ <div class="pad" id="p1"><b>Bisuddha</b><span>Tap here to charge</span>
+  <div class="bar"><i class="pow"></i></div><div class="bar masala"><i class="mas"></i></div>
+  <div class="skills"><button class="block">Block</button><button class="kick" disabled>Chili kick</button></div>
+  <span class="wins"></span><small>Keys: A, S, D</small></div>
+</div>
+<div id="msg"><div id="card">
+ <h1>One samosa. Two hungry fighters.</h1>
+ <p>Cosmic Academy canteen</p>
+ <ol>
+  <li>Tap your side to charge and walk in. Whoever has more charge punches.</li>
+  <li>Tapping fills the yellow masala bar. When full, use Chili kick for big damage.</li>
+  <li>Block cuts damage for 1 second, then needs 3 seconds to recharge.</li>
+  <li>Tap before "Go" and you freeze for 1.5 seconds.</li>
+  <li>Rounds last 30 seconds. Most health wins; the last 10 seconds hit double.</li>
+  <li>Win 2 rounds to eat the samosa.</li>
+ </ol>
+ <button id="start">Start fight</button>
+</div></div>
+
+<script>
+// ===== PUT THE HEAD PHOTOS HERE =====
+// Use the exact file name (capital letters matter) of a photo in your repo root
+const BISUDDHA_PHOTO = 'player1.png';
+const RITIK_PHOTO    = 'player2.png';
+// Pain sounds (optional). If a file is missing, a built-in "oof" plays instead
+const BISUDDHA_SOUND = 'bisuddha-ouch.mp3';
+const RITIK_SOUND    = 'ritik-ouch.mp3';
+// ====================================
+
+const cv = document.querySelector('canvas'), ctx = cv.getContext('2d');
+const startBtn = document.getElementById('start'), menu = document.getElementById('msg');
+let time = 30, sudden = false, banner = "", bannerT = 0, W, H, running = false, countdown = 0, last = 0, roundOver = true;
+
+function loadHead(src){
+  const head = {img:null}, im = new Image();
+  im.onload = () => head.img = im;
+  im.onerror = () => {
+    const note = document.createElement('p');
+    note.textContent = 'Photo not found: ' + src;
+    document.getElementById('start').before(note);
+  };
+  im.src = src;
+  return head;
+}
+
+const fighters = [1,2].map(n => ({
+  n, name: n===1 ? 'Bisuddha' : 'Ritik', head: loadHead(n===1 ? BISUDDHA_PHOTO : RITIK_PHOTO), pad: document.getElementById('p'+n),
+  color: n===1 ? '#2155d9' : '#d92d4a', wins: 0
+}));
+const [a,b] = fighters;
+
+function reset(){
+  fighters.forEach((f,i) => Object.assign(f,{x:i?.85:.15, power:0, hp:100, cool:0, punch:0, hurt:0, step:0, masala:0, guard:0, guardCool:0, freeze:0}));
+  time = 30; sudden = false; bannerT = 0;
+}
+reset();
+
+let audio;
+const clips = {};
+function initAudio(){
+  if (audio) return audio.resume();
+  audio = new (window.AudioContext || window.webkitAudioContext)();
+  [BISUDDHA_SOUND, RITIK_SOUND].forEach((src, i) =>
+    fetch(src).then(r => r.ok ? r.arrayBuffer() : Promise.reject())
+      .then(buf => audio.decodeAudioData(buf))
+      .then(clip => clips[i+1] = clip)
+      .catch(() => {}));
+}
+function ouch(f, blocked){
+  if (!audio) return;
+  const t = audio.currentTime, gain = audio.createGain();
+  gain.connect(audio.destination);
+  if (!blocked && clips[f.n]){
+    const src = audio.createBufferSource();
+    src.buffer = clips[f.n]; src.connect(gain); src.start();
+    return;
+  }
+  const osc = audio.createOscillator(), filter = audio.createBiquadFilter();
+  const pitch = blocked ? 900 : (f.n === 1 ? 210 : 260) * (.9 + Math.random()*.2);
+  osc.type = blocked ? 'square' : 'sawtooth';
+  osc.frequency.setValueAtTime(pitch, t);
+  osc.frequency.exponentialRampToValueAtTime(pitch*.45, t+.25);
+  filter.type = 'lowpass'; filter.frequency.value = 1100; filter.Q.value = 8;
+  gain.gain.setValueAtTime(blocked ? .12 : .5, t);
+  gain.gain.exponentialRampToValueAtTime(.001, t + (blocked ? .08 : .3));
+  osc.connect(filter).connect(gain); osc.start(t); osc.stop(t+.3);
+}
+function say(text){ banner = text; bannerT = 1; }
+function tap(f){
+  if (!running) return;
+  if (countdown > 0){ if (!f.freeze){ f.freeze = 1.5; say(f.name+' jumped early!'); } return; }
+  if (f.freeze > 0 || f.guard > 0) return;
+  f.power = Math.min(100, f.power + 14);
+  f.masala = Math.min(100, f.masala + 2.5);
+}
+function block(f){
+  if (!running || countdown > 0 || f.freeze > 0 || f.guardCool > 0) return;
+  f.guard = 1; f.guardCool = 4;
+}
+function kick(f){
+  if (!running || countdown > 0 || f.freeze > 0 || f.masala < 100) return;
+  const o = f === a ? b : a;
+  f.masala = 0; f.guard = 0; f.punch = .35;
+  say(o.guard > 0 ? o.name+' blocked the chili kick!' : 'Chili kick by '+f.name+'!');
+  hit(f, o, 22, .18);
+}
+function hit(f, o, dmg, push){
+  if (time <= 10) dmg *= 2;
+  if (o.guard > 0){ dmg *= .2; push *= .3; }
+  o.hp = Math.max(0, o.hp - dmg); o.hurt = .2;
+  o.x = Math.max(.08, Math.min(.92, o.x + (f === a ? push : -push)));
+  navigator.vibrate?.(30);
+  ouch(o, o.guard > 0);
+  if (o.hp <= 0) endRound(f);
+}
+function press(el, fn){
+  el.addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); fn(); });
+}
+fighters.forEach(f => {
+  press(f.pad, () => tap(f));
+  press(f.pad.querySelector('.block'), () => block(f));
+  press(f.pad.querySelector('.kick'), () => kick(f));
+});
+const keys = {KeyA:[tap,a], KeyS:[block,a], KeyD:[kick,a], KeyL:[tap,b], KeyK:[block,b], KeyJ:[kick,b]};
+addEventListener('keydown', e => {
+  const k = keys[e.code];
+  if (k && !e.repeat) k[0](k[1]);
+});
+
+startBtn.onclick = () => {
+  initAudio();
+  if (a.wins===2 || b.wins===2) a.wins = b.wins = 0;
+  reset(); running = true; roundOver = false; countdown = 3;
+  menu.style.display = 'none';
+};
+
+function update(dt){
+  if (!running) return;
+  fighters.forEach(f => f.freeze = Math.max(0, f.freeze - dt));
+  bannerT -= dt;
+  if (countdown > 0){ countdown -= dt; if (countdown <= 0) say('Go!'); return; }
+  if (!sudden){
+    const before = time;
+    time = Math.max(0, time - dt);
+    if (before > 10 && time <= 10) say('Samosa rush! Double damage');
+    if (time === 0){
+      if (a.hp !== b.hp) return endRound(a.hp > b.hp ? a : b);
+      sudden = true; a.hp = b.hp = 1; say('Sudden death!');
+    }
+  }
+
+  fighters.forEach(f => {
+    f.power *= Math.pow(.25, dt);
+    f.cool -= dt; f.punch -= dt; f.hurt -= dt; f.guard -= dt; f.guardCool -= dt;
+  });
+
+  const reach = Math.min(.3, H*.3/W);
+  [[a,b,1],[b,a,-1]].forEach(([f,o,dir]) => {
+    if (Math.abs(b.x-a.x) > reach){
+      const v = f.guard > 0 || f.freeze > 0 ? 0 : f.power/100 * .55;
+      f.x += dir*v*dt;
+      f.step += v*dt*60;
+    }
+  });
+  // keep them from walking through each other
+  if (b.x - a.x < reach*.9){
+    const mid = (a.x+b.x)/2; a.x = mid-reach*.45; b.x = mid+reach*.45;
+  }
+
+  if (b.x - a.x <= reach){
+    // the faster tapper lands the punch
+    const [f,o,dir] = a.power >= b.power ? [a,b,1] : [b,a,-1];
+    if (f.power > 8 && f.cool <= 0 && f.guard <= 0 && f.freeze <= 0){
+      f.cool = .5 - f.power*.002; f.punch = .15;
+      const dmg = 4 + f.power*.07;
+      o.power *= .7;
+      hit(f, o, dmg, .09);
+    }
+  }
+}
+
+function endRound(w){
+  running = false; roundOver = true; w.wins++;
+  startBtn.textContent = w.wins===2 ? `${w.name} gets the samosa! Play again` : `${w.name} takes the round. Next`;
+  menu.style.display = '';
+}
+
+function line(...p){
+  ctx.beginPath(); ctx.moveTo(p[0],p[1]);
+  for (let i=2;i<p.length;i+=2) ctx.lineTo(p[i],p[i+1]);
+  ctx.stroke();
+}
+
+function drawFighter(f, dir){
+  const s = Math.min(H*.8, W*.55), x = f.x*W, ground = H*.9;
+  const r = s*.17, hip = ground - s*.3, neck = hip - s*.3;
+  const swing = Math.sin(f.step) * s*.13;
+  const lean = dir * f.power/100 * s*.08 - (f.hurt>0 ? dir*s*.1 : 0);
+  const nx = x + lean, sh = neck + s*.07;
+
+  ctx.strokeStyle = f.hurt>0 ? '#ff9d00' : f.color;
+  ctx.lineWidth = Math.max(5, s*.035); ctx.lineCap = ctx.lineJoin = 'round';
+  line(x, hip, nx, neck);
+  line(x, hip, x - s*.1 + swing, ground);
+  line(x, hip, x + s*.1 - swing, ground);
+  if (f.punch > 0) line(nx, sh, nx + dir*s*.36, sh);
+  else line(nx, sh, nx + dir*s*.1, sh + s*.13, nx + dir*s*.19, sh + s*.01);
+  line(nx, sh, nx - dir*s*.09, sh + s*.14, nx + dir*s*.05, sh + s*.11);
+
+  const hy = neck - r*.85;
+  ctx.save();
+  ctx.beginPath(); ctx.arc(nx, hy, r, 0, 7); ctx.fillStyle = '#fff'; ctx.fill(); ctx.clip();
+  const im = f.head.img;
+  if (im){
+    const side = Math.min(im.width, im.height);
+    ctx.drawImage(im, (im.width-side)/2, (im.height-side)/2, side, side, nx-r, hy-r, r*2, r*2);
+  } else {
+    ctx.fillStyle = f.color; ctx.font = `bold ${r}px sans-serif`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(f.name[0], nx, hy);
+  }
+  ctx.restore();
+  ctx.beginPath(); ctx.arc(nx, hy, r, 0, 7); ctx.stroke();
+  if (f.guard > 0){
+    ctx.strokeStyle = '#19a974'; ctx.lineWidth = 6;
+    ctx.beginPath(); ctx.arc(x + dir*s*.1, sh, s*.3, dir>0 ? -1.2 : Math.PI-1.2, dir>0 ? 1.2 : Math.PI+1.2); ctx.stroke();
+  }
+}
+
+function drawSamosa(x, y, r){
+  ctx.beginPath(); ctx.moveTo(x, y-r); ctx.lineTo(x+r*1.15, y+r*.8);
+  ctx.quadraticCurveTo(x, y+r*1.15, x-r*1.15, y+r*.8); ctx.closePath();
+  ctx.fillStyle = '#e39a2d'; ctx.fill();
+  ctx.strokeStyle = '#8a4b0f'; ctx.lineWidth = 3; ctx.lineJoin = 'round'; ctx.stroke();
+}
+
+function draw(){
+  const dpr = devicePixelRatio || 1;
+  W = cv.clientWidth; H = cv.clientHeight;
+  if (cv.width !== Math.round(W*dpr) || cv.height !== Math.round(H*dpr)){
+    cv.width = Math.round(W*dpr); cv.height = Math.round(H*dpr);
+  }
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  ctx.clearRect(0,0,W,H);
+  ctx.strokeStyle = '#111'; ctx.lineWidth = 4; line(0, H*.9+4, W, H*.9+4);
+
+  fighters.forEach((f,i) => {
+    const bw = W*.42, bx = i ? W-bw-10 : 10;
+    ctx.fillStyle = '#d6dcea'; ctx.fillRect(bx, 10, bw, 12);
+    ctx.fillStyle = f.color; ctx.fillRect(bx, 10, bw*f.hp/100, 12);
+    f.pad.querySelector('.pow').style.width = f.power+'%';
+    f.pad.querySelector('.mas').style.width = f.masala+'%';
+    f.pad.querySelector('.kick').disabled = f.masala < 100;
+    f.pad.querySelector('.block').disabled = f.guardCool > 0;
+    f.pad.querySelector('.wins').textContent = 'Rounds won: '+f.wins;
+  });
+  ctx.font = 'bold 14px sans-serif'; ctx.textBaseline = 'top';
+  ctx.fillStyle = '#111';
+  ctx.textAlign = 'left'; ctx.fillText(a.name, 10, 28);
+  ctx.textAlign = 'right'; ctx.fillText(b.name, W-10, 28);
+  drawSamosa(W/2, H*.14, Math.min(28, H*.08));
+  ctx.textAlign = 'center'; ctx.font = 'bold 22px sans-serif';
+  ctx.fillText(sudden ? '!' : Math.ceil(time), W/2, H*.14 + Math.min(28, H*.08) + 8);
+  if (running && bannerT > 0){ ctx.font = 'bold 18px sans-serif'; ctx.fillText(banner, W/2, H*.4, W-20); }
+  drawFighter(a, 1); drawFighter(b, -1);
+
+  if (running && !roundOver && countdown > 0){
+    ctx.fillStyle = '#111'; ctx.font = 'bold 56px sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(Math.ceil(countdown), W/2, H*.3);
+  }
+}
+
+function loop(t){
+  const dt = Math.min(.05, (t-last)/1000 || 0); last = t;
+  draw(); update(dt);
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
